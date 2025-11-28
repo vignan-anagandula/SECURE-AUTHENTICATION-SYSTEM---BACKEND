@@ -47,6 +47,15 @@ const getUserByEmail = async (email) => {
 };
 
 /**
+ * Get user by phone number
+ * @param {string} phoneNumber
+ * @returns {Promise<User>}
+ */
+const getUserByPhoneNumber = async (phoneNumber) => {
+  return User.findOne({ phoneNumber });
+};  
+
+/**
  * Update user by id
  * @param {ObjectId} userId
  * @param {Object} updateBody
@@ -86,4 +95,5 @@ module.exports = {
   getUserByEmail,
   updateUserById,
   deleteUserById,
+  getUserByPhoneNumber,
 };

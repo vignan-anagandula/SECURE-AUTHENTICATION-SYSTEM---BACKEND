@@ -1,4 +1,5 @@
 const jwt = require('jsonwebtoken');
+const bcrypt = require('bcryptjs');
 const moment = require('moment');
 const httpStatus = require('http-status');
 const config = require('../config/config');
@@ -6,118 +7,120 @@ const userService = require('./user.service');
 const { Token } = require('../models');
 const ApiError = require('../utils/ApiError');
 const { tokenTypes } = require('../config/tokens');
+const Session = require('../models/session.model');
+const { generateJWT, generateRandomHex } = require('../utils/token.util');
+
+const BCRYPT_ROUNDS = 10;
 
 /**
- * Generate token
- * @param {ObjectId} userId
- * @param {Moment} expires
- * @param {string} type
- * @param {string} [secret]
- * @returns {string}
+ * Generate Access Token (short-lived)
  */
-const generateToken = (userId, expires, type, secret = config.jwt.secret) => {
-  const payload = {
-    sub: userId,
-    iat: moment().unix(),
-    exp: expires.unix(),
-    type,
-  };
-  return jwt.sign(payload, secret);
+const generateAccessToken = (userId) => {
+  const minutes = config.jwt.accessExpirationMinutes;
+
+  const expires = moment().add(minutes, 'minutes').toDate();
+
+  const token = generateJWT(
+    { sub: userId, type: 'access' },
+    minutes
+  );
+
+  return { token, expires };
 };
 
 /**
- * Save a token
- * @param {string} token
- * @param {ObjectId} userId
- * @param {Moment} expires
- * @param {string} type
- * @param {boolean} [blacklisted]
- * @returns {Promise<Token>}
+ * Create Refresh Session (long-lived)
  */
-const saveToken = async (token, userId, expires, type, blacklisted = false) => {
-  const tokenDoc = await Token.create({
-    token,
+const createRefreshSession = async (userId, meta = {}) => {
+  const rawSecret = generateRandomHex(); // secret we send to client
+  const expiresAt = moment().add(config.jwt.refreshExpirationDays, 'days').toDate();
+
+  const hash = await bcrypt.hash(rawSecret, BCRYPT_ROUNDS);
+
+  const sess = await Session.create({
     user: userId,
-    expires: expires.toDate(),
-    type,
-    blacklisted,
+    refreshTokenHash: hash,
+    userAgent: meta.userAgent || '',
+    ipAddress: meta.ipAddress || '',
+    expiresAt,
+    rememberMe: !!meta.rememberMe,
   });
-  return tokenDoc;
+
+  const refreshToken = `${sess._id.toString()}.${rawSecret}`;
+
+  return {
+    refreshToken,
+    refreshTokenExpires: expiresAt,
+    session: sess,
+  };
 };
 
 /**
- * Verify token and return token doc (or throw an error if it is not valid)
- * @param {string} token
- * @param {string} type
- * @returns {Promise<Token>}
+ * Generate Auth Tokens (login response)
  */
-const verifyToken = async (token, type) => {
-  const payload = jwt.verify(token, config.jwt.secret);
-  const tokenDoc = await Token.findOne({ token, type, user: payload.sub, blacklisted: false });
-  if (!tokenDoc) {
-    throw new Error('Token not found');
-  }
-  return tokenDoc;
-};
+const generateAuthToken = async (user, meta = {}) => {
+  const access = generateAccessToken(user.id);
 
-/**
- * Generate auth tokens
- * @param {User} user
- * @returns {Promise<Object>}
- */
-const generateAuthTokens = async (user) => {
-  const accessTokenExpires = moment().add(config.jwt.accessExpirationMinutes, 'minutes');
-  const accessToken = generateToken(user.id, accessTokenExpires, tokenTypes.ACCESS);
-
-  const refreshTokenExpires = moment().add(config.jwt.refreshExpirationDays, 'days');
-  const refreshToken = generateToken(user.id, refreshTokenExpires, tokenTypes.REFRESH);
-  await saveToken(refreshToken, user.id, refreshTokenExpires, tokenTypes.REFRESH);
+  const { refreshToken, refreshTokenExpires, session: sess } =
+    await createRefreshSession(user.id, meta);
 
   return {
     access: {
-      token: accessToken,
-      expires: accessTokenExpires.toDate(),
+      token: access.token,
+      expires: access.expires,
     },
     refresh: {
       token: refreshToken,
-      expires: refreshTokenExpires.toDate(),
+      expires: refreshTokenExpires,
     },
+    sessionId: sess._id,
   };
 };
 
 /**
- * Generate reset password token
- * @param {string} email
- * @returns {Promise<string>}
+ * Generate Reset Password Token
+ * Uses random hex + bcrypt hash stored in DB
  */
-const generateResetPasswordToken = async (email) => {
-  const user = await userService.getUserByEmail(email);
-  if (!user) {
-    throw new ApiError(httpStatus.NOT_FOUND, 'No users found with this email');
-  }
+const generateResetPasswordToken = async (user) => {
   const expires = moment().add(config.jwt.resetPasswordExpirationMinutes, 'minutes');
-  const resetPasswordToken = generateToken(user.id, expires, tokenTypes.RESET_PASSWORD);
-  await saveToken(resetPasswordToken, user.id, expires, tokenTypes.RESET_PASSWORD);
-  return resetPasswordToken;
+
+  const rawToken = generateRandomHex(32); // 32 bytes = 64 char secure token
+
+  const hash = await bcrypt.hash(rawToken, BCRYPT_ROUNDS);
+
+  await Token.create({
+    token: hash,
+    user: user.id,
+    expires: expires.toDate(),
+    type: tokenTypes.RESET_PASSWORD,
+  });
+
+  return rawToken; // send raw token to email
 };
 
 /**
- * Generate verify email token
- * @param {User} user
- * @returns {Promise<string>}
+ * Generate Verify Email Token
  */
 const generateVerifyEmailToken = async (user) => {
   const expires = moment().add(config.jwt.verifyEmailExpirationMinutes, 'minutes');
-  const verifyEmailToken = generateToken(user.id, expires, tokenTypes.VERIFY_EMAIL);
-  await saveToken(verifyEmailToken, user.id, expires, tokenTypes.VERIFY_EMAIL);
-  return verifyEmailToken;
+
+  const rawToken = generateRandomHex(32);
+
+  const hash = await bcrypt.hash(rawToken, BCRYPT_ROUNDS);
+
+  await Token.create({
+    token: hash,
+    user: user.id,
+    expires: expires.toDate(),
+    type: tokenTypes.VERIFY_EMAIL,
+  });
+
+  return rawToken;
 };
 
 module.exports = {
-  generateToken,
-  saveToken,
-  verifyToken,
-  generateAuthTokens,
+  generateAuthToken,
   generateResetPasswordToken,
   generateVerifyEmailToken,
+  generateAccessToken,
 };

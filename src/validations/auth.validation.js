@@ -2,18 +2,25 @@ const Joi = require('joi');
 const { password } = require('./custom.validation');
 
 const register = {
-  body: Joi.object().keys({
-    email: Joi.string().required().email(),
-    password: Joi.string().required().custom(password),
-    name: Joi.string().required(),
-  }),
+  body: Joi.object()
+    .keys({
+      name: Joi.string().required(),
+      email: Joi.string().email(),
+      password: Joi.string().min(6),
+      phoneNumber: Joi.string().pattern(/^[0-9]{10,15}$/),
+    })
+    .xor('email', 'phoneNumber') // either email or phoneNumber required
+    .with('email', 'password'), // if email used, password required
 };
 
 const login = {
   body: Joi.object().keys({
-    email: Joi.string().required(),
-    password: Joi.string().required(),
-  }),
+    email: Joi.string().email(),
+    password: Joi.string().min(6),
+    phoneNumber: Joi.string().pattern(/^[0-9]{10,15}$/),
+  })
+  .xor('email', 'phoneNumber') // either email or phoneNumber required
+  .with('email', 'password'), // if email used, password required
 };
 
 const logout = {
@@ -24,9 +31,10 @@ const logout = {
 
 const refreshTokens = {
   body: Joi.object().keys({
-    refreshToken: Joi.string().required(),
+    refreshToken: Joi.string().optional(),
   }),
 };
+
 
 const forgotPassword = {
   body: Joi.object().keys({

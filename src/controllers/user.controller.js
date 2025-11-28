@@ -5,6 +5,14 @@ const catchAsync = require('../utils/catchAsync');
 const { userService } = require('../services');
 
 const createUser = catchAsync(async (req, res) => {
+
+    // Auto-detect auth method
+    if (req.body.phoneNumber) {
+      req.body.authMethod = "phone";
+    } else {
+      req.body.authMethod = "email";
+    }
+
   const user = await userService.createUser(req.body);
   res.status(httpStatus.CREATED).send(user);
 });
